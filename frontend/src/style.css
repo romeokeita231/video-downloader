@@ -1,0 +1,43 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    font-feature-settings: "liga" on;
+  }
+  body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center bg-vercel-black text-white font-medium text-sm px-4 py-2 rounded-md transition-all duration-150 hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-focus-blue;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center bg-white text-vercel-black font-medium text-sm px-4 py-2 rounded-md shadow-border transition-all duration-150 hover:bg-vercel-gray-50 focus:outline-none focus:ring-2 focus:ring-focus-blue;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center bg-transparent text-vercel-gray-600 font-medium text-sm px-3 py-2 rounded-md transition-all duration-150 hover:bg-vercel-gray-50 hover:text-vercel-black focus:outline-none focus:ring-2 focus:ring-focus-blue;
+  }
+  .card {
+    @apply bg-white rounded-lg shadow-card;
+  }
+  .card-full {
+    @apply bg-white rounded-xl shadow-card-full;
+  }
+  .input-field {
+    @apply w-full bg-white text-vercel-black text-base px-4 py-3 rounded-md shadow-border outline-none transition-all duration-150 placeholder:text-vercel-gray-400 focus:shadow-[0px_0px_0px_1px_rgba(0,0,0,0.15)] focus:ring-2 focus:ring-focus-blue;
+  }
+  .pill-badge {
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-badge-blue-bg text-badge-blue-text;
+  }
+  .section-title {
+    @apply text-[40px] font-semibold leading-tight tracking-heading;
+  }
+  .card-title {
+    @apply text-2xl font-semibold leading-snug tracking-card;
+  }
+}
