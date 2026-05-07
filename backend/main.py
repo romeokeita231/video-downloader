@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, HttpUrl
 
-from downloader import extract_info, get_direct_url, download_video
+from downloader import extract_info, get_direct_url, download_video, DownloadMode
 from api_summarize import router as summarize_router
 
 app = FastAPI(title="Video Downloader API")
@@ -36,6 +36,7 @@ class ParseRequest(BaseModel):
 class DownloadRequest(BaseModel):
     url: str
     format_id: str
+    mode: str = "video_audio"
 
 
 class DirectUrlRequest(BaseModel):
@@ -64,13 +65,16 @@ async def direct_url(req: DirectUrlRequest):
 @app.post("/api/download")
 async def download(req: DownloadRequest):
     try:
-        filepath, safe_title = download_video(req.url, req.format_id)
+        mode = DownloadMode(req.mode)
+        filepath, safe_title = download_video(req.url, req.format_id, mode)
         ext = Path(filepath).suffix
         media_type_map = {
             ".mp4": "video/mp4",
             ".webm": "video/webm",
             ".mkv": "video/x-matroska",
             ".flv": "video/x-flv",
+            ".m4a": "audio/mp4",
+            ".mp3": "audio/mpeg",
         }
         media_type = media_type_map.get(ext.lower(), "application/octet-stream")
         filename = f"{safe_title}{ext}"

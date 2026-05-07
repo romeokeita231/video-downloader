@@ -30,11 +30,11 @@ export function getDownloadUrl(url, formatId) {
   return `${API_BASE}/download`
 }
 
-export async function downloadViaProxy(url, formatId) {
+export async function downloadViaProxy(url, formatId, mode = 'video_audio') {
   const res = await fetch(`${API_BASE}/download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, format_id: formatId }),
+    body: JSON.stringify({ url, format_id: formatId, mode }),
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: '下载失败' }))

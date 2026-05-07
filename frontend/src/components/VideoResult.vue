@@ -52,6 +52,23 @@
           </div>
         </div>
 
+        <div class="space-y-2">
+          <h3 class="text-sm font-semibold text-vercel-black">下载模式</h3>
+          <div class="flex gap-2">
+            <button
+              v-for="opt in video.modes"
+              :key="opt.value"
+              @click="downloadMode = opt.value"
+              class="flex-1 px-3 py-2 rounded-md text-xs transition-all duration-150 border"
+              :class="downloadMode === opt.value
+                ? 'border-vercel-black bg-vercel-gray-50 text-vercel-black font-medium'
+                : 'border-transparent shadow-border text-vercel-gray-600 hover:shadow-card'"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
         <div class="flex gap-3">
           <button
             @click="handleDownload"
@@ -101,6 +118,7 @@ const props = defineProps({
 const emit = defineEmits(['downloaded'])
 
 const selectedFormat = ref(null)
+const downloadMode = ref('video_audio')
 const downloading = ref(false)
 const downloadError = ref('')
 const downloadSuccess = ref(false)
@@ -124,7 +142,7 @@ async function handleDownload() {
   downloadSuccess.value = false
 
   try {
-    const { blob, filename } = await downloadViaProxy(props.videoUrl, selectedFormat.value.format_id)
+    const { blob, filename } = await downloadViaProxy(props.videoUrl, selectedFormat.value.format_id, downloadMode.value)
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url

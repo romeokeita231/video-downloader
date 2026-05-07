@@ -6,6 +6,7 @@ import hashlib
 import tempfile
 import subprocess
 import httpx
+from enum import Enum
 from typing import Optional
 from functools import reduce
 from urllib.parse import urlencode
@@ -15,6 +16,12 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 DOUYIN_MOBILE_UA = "com.ss.android.ugc.aweme/130200 (Linux; U; Android 13; zh_CN; SM-G9960; Build/TQ3A.230805.001; Cronet/TTNetVersion:3c6c1ae3 2024-06-18 QuicVersion:0f42c5be 2024-03-13)"
+
+
+class DownloadMode(str, Enum):
+    VIDEO_AUDIO = "video_audio"
+    VIDEO_ONLY = "video_only"
+    AUDIO_ONLY = "audio_only"
 
 MIXIN_KEY_ENC_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 52, 44, 34]
 
@@ -156,7 +163,6 @@ def _bilibili_build_formats(playurl_data: dict) -> list:
             "resolution": f"{v.get('width', 0)}x{qheight}",
             "height": qheight,
             "filesize": 0,
-            "filesize_str": "",
             "vcodec": vcodec,
             "acodec": "none",
             "label": f"{' '.join(label_parts)}",
@@ -192,10 +198,15 @@ def _bilibili_extract_info(url: str) -> dict:
         "description": (info.get("desc", "") or "")[:500],
         "formats": _bilibili_build_formats(playurl_data),
         "subtitles": [],
+        "modes": [
+            {"value": "video_audio", "label": "视频+音频"},
+            {"value": "video_only", "label": "仅视频"},
+            {"value": "audio_only", "label": "仅音频"},
+        ],
     }
 
 
-def _bilibili_download(url: str, format_id: str) -> tuple:
+def _bilibili_download_video_audio(url: str, format_id: str) -> tuple:
     bvid = _extract_bvid(url)
     info = _bilibili_get_video_info(bvid)
     cid = info.get("cid", 0)
@@ -248,6 +259,85 @@ def _bilibili_download(url: str, format_id: str) -> tuple:
         os.remove(audio_tmp)
     else:
         os.rename(video_tmp, output)
+
+    return output, safe_title
+
+
+def _bilibili_download_video_only(url: str, format_id: str) -> tuple:
+    bvid = _extract_bvid(url)
+    info = _bilibili_get_video_info(bvid)
+    cid = info.get("cid", 0)
+    title = info.get("title", "video")
+
+    playurl_data = _bilibili_get_playurl(bvid, cid)
+    dash = playurl_data.get("dash")
+    if not dash:
+        raise RuntimeError("无法获取DASH流")
+
+    video_stream = None
+    for v in dash.get("video", []):
+        if f"video_{v['id']}" == format_id:
+            video_stream = v
+            break
+
+    if not video_stream:
+        raise ValueError(f"未找到格式 {format_id}")
+
+    video_url = video_stream.get("baseUrl") or video_stream.get("base_url", "")
+
+    safe_title = re.sub(r'[\\/*?:"<>|]', "_", title)
+    video_tmp = os.path.join(DOWNLOAD_DIR, f"_v_{bvid}.m4s")
+    output = os.path.join(DOWNLOAD_DIR, f"{safe_title}_{bvid}_video.mp4")
+
+    dl_headers = {**BILIBILI_HEADERS, "Range": "bytes=0-"}
+
+    with httpx.stream("GET", video_url, headers=dl_headers, timeout=120, follow_redirects=True, verify=False) as resp:
+        resp.raise_for_status()
+        with open(video_tmp, "wb") as f:
+            for chunk in resp.iter_bytes(8192):
+                f.write(chunk)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-i", video_tmp, "-c:v", "copy", "-an", output
+    ], check=True, capture_output=True)
+    os.remove(video_tmp)
+
+    return output, safe_title
+
+
+def _bilibili_download_audio_only(url: str, format_id: str) -> tuple:
+    bvid = _extract_bvid(url)
+    info = _bilibili_get_video_info(bvid)
+    cid = info.get("cid", 0)
+    title = info.get("title", "video")
+
+    playurl_data = _bilibili_get_playurl(bvid, cid)
+    dash = playurl_data.get("dash")
+    if not dash:
+        raise RuntimeError("无法获取DASH流")
+
+    audio_streams = dash.get("audio", [])
+    if not audio_streams:
+        raise RuntimeError("无可用音频流")
+
+    audio_url = audio_streams[0].get("baseUrl") or audio_streams[0].get("base_url", "")
+
+    safe_title = re.sub(r'[\\/*?:"<>|]', "_", title)
+    audio_tmp = os.path.join(DOWNLOAD_DIR, f"_a_{bvid}.m4s")
+    output = os.path.join(DOWNLOAD_DIR, f"{safe_title}_{bvid}_audio.m4a")
+
+    dl_headers = {**BILIBILI_HEADERS, "Range": "bytes=0-"}
+
+    with httpx.stream("GET", audio_url, headers=dl_headers, timeout=120, follow_redirects=True, verify=False) as resp:
+        resp.raise_for_status()
+        with open(audio_tmp, "wb") as f:
+            for chunk in resp.iter_bytes(8192):
+                f.write(chunk)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-i", audio_tmp, "-c:a", "copy", "-vn", output
+    ], check=True, capture_output=True)
+    os.remove(audio_tmp)
 
     return output, safe_title
 
@@ -330,7 +420,6 @@ def _douyin_extract_info(url: str) -> dict:
                 "resolution": f"{width}x{height}" if height else "未知",
                 "height": height,
                 "filesize": 0,
-                "filesize_str": "未知",
                 "vcodec": "h264",
                 "acodec": "aac",
                 "label": f"{br.get('gear_name', '')} MP4 (未知大小)",
@@ -349,10 +438,9 @@ def _douyin_extract_info(url: str) -> dict:
                 "resolution": f"{width}x{height}" if height else "未知",
                 "height": height,
                 "filesize": 0,
-                "filesize_str": "未知",
                 "vcodec": "h264",
                 "acodec": "aac",
-                "label": f"{height}p MP4 (未知大小)" if height else "MP4 (未知大小)",
+                "label": f"{height}p MP4" if height else "MP4",
                 "url_list": url_list,
             })
 
@@ -376,6 +464,9 @@ def _douyin_extract_info(url: str) -> dict:
         "description": (aweme.get("desc", "") or "")[:500],
         "formats": formats,
         "subtitles": [],
+        "modes": [
+            {"value": "video_audio", "label": "视频+音频"},
+        ],
     }
 
 
@@ -489,7 +580,6 @@ def _build_formats(info: dict) -> list:
             "resolution": resolution,
             "height": height,
             "filesize": filesize,
-            "filesize_str": _format_filesize(filesize),
             "vcodec": vcodec,
             "acodec": acodec,
             "label": f"{label} {ext.upper()} ({_format_filesize(filesize)})" if label else f"{ext.upper()} ({_format_filesize(filesize)})",
@@ -547,6 +637,11 @@ def extract_info(url: str) -> dict:
         "description": (info.get("description", "") or "")[:500],
         "formats": _build_formats(info),
         "subtitles": subtitles_list,
+        "modes": [
+            {"value": "video_audio", "label": "视频+音频"},
+            {"value": "video_only", "label": "仅视频"},
+            {"value": "audio_only", "label": "仅音频"},
+        ],
     }
 
 
@@ -588,12 +683,7 @@ def get_direct_url(url: str, format_id: str) -> dict:
     }
 
 
-def download_video(url: str, format_id: str) -> tuple:
-    if _is_douyin(url):
-        return _douyin_download(url, format_id)
-    if _is_bilibili(url):
-        return _bilibili_download(url, format_id)
-
+def _ydl_download_video_audio(url: str, format_id: str) -> tuple:
     output_template = os.path.join(DOWNLOAD_DIR, "%(title).100s_%(id)s.%(ext)s")
 
     ydl_opts = _build_ydl_opts(url, {
@@ -620,3 +710,93 @@ def download_video(url: str, format_id: str) -> tuple:
 
     safe_title = re.sub(r'[\\/*?:"<>|]', "_", info.get("title", "video"))
     return filename, safe_title
+
+
+def _ydl_download_video_only(url: str, format_id: str) -> tuple:
+    output_template = os.path.join(DOWNLOAD_DIR, "%(title).100s_%(id)s.%(ext)s")
+
+    ydl_opts = _build_ydl_opts(url, {
+        "format": f"{format_id}+bestaudio",
+        "outtmpl": output_template,
+        "socket_timeout": 60,
+        "retries": 3,
+        "fragment_retries": 3,
+        "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
+    })
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except SystemExit as e:
+        raise RuntimeError(f"yt-dlp 内部错误 (code={e.code})") from e
+
+    filename = ydl.prepare_filename(info)
+    if not os.path.exists(filename):
+        possible = [f for f in os.listdir(DOWNLOAD_DIR) if info.get("id", "") in f]
+        if possible:
+            filename = os.path.join(DOWNLOAD_DIR, possible[0])
+        else:
+            raise FileNotFoundError("下载文件未找到")
+
+    safe_title = re.sub(r'[\\/*?:"<>|]', "_", info.get("title", "video"))
+    return filename, safe_title
+
+
+def _ydl_download_audio_only(url: str, format_id: str) -> tuple:
+    output_template = os.path.join(DOWNLOAD_DIR, "%(title).100s_%(id)s.%(ext)s")
+
+    ydl_opts = _build_ydl_opts(url, {
+        "format": "bestaudio/best",
+        "outtmpl": output_template,
+        "socket_timeout": 60,
+        "retries": 3,
+        "fragment_retries": 3,
+        "postprocessors": [{
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": "m4a",
+        }],
+    })
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except SystemExit as e:
+        raise RuntimeError(f"yt-dlp 内部错误 (code={e.code})") from e
+
+    filename = ydl.prepare_filename(info)
+    if not os.path.exists(filename):
+        possible = [f for f in os.listdir(DOWNLOAD_DIR) if info.get("id", "") in f]
+        if possible:
+            filename = os.path.join(DOWNLOAD_DIR, possible[0])
+        else:
+            raise FileNotFoundError("下载文件未找到")
+
+    safe_title = re.sub(r'[\\/*?:"<>|]', "_", info.get("title", "video"))
+    return filename, safe_title
+
+
+_DOWNLOAD_STRATEGIES = {
+    ("bilibili", DownloadMode.VIDEO_AUDIO): _bilibili_download_video_audio,
+    ("bilibili", DownloadMode.VIDEO_ONLY): _bilibili_download_video_only,
+    ("bilibili", DownloadMode.AUDIO_ONLY): _bilibili_download_audio_only,
+    ("douyin", DownloadMode.VIDEO_AUDIO): _douyin_download,
+    ("douyin", DownloadMode.VIDEO_ONLY): _douyin_download,
+    ("douyin", DownloadMode.AUDIO_ONLY): _douyin_download,
+    ("default", DownloadMode.VIDEO_AUDIO): _ydl_download_video_audio,
+    ("default", DownloadMode.VIDEO_ONLY): _ydl_download_video_only,
+    ("default", DownloadMode.AUDIO_ONLY): _ydl_download_audio_only,
+}
+
+
+def _get_platform_key(url: str) -> str:
+    if _is_bilibili(url):
+        return "bilibili"
+    if _is_douyin(url):
+        return "douyin"
+    return "default"
+
+
+def download_video(url: str, format_id: str, mode: DownloadMode = DownloadMode.VIDEO_AUDIO) -> tuple:
+    key = _get_platform_key(url)
+    strategy = _DOWNLOAD_STRATEGIES.get((key, mode)) or _DOWNLOAD_STRATEGIES[("default", mode)]
+    return strategy(url, format_id)
