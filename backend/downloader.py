@@ -1,9 +1,14 @@
 import yt_dlp
 import os
 import re
+import time
+import hashlib
 import tempfile
+import subprocess
 import httpx
 from typing import Optional
+from functools import reduce
+from urllib.parse import urlencode
 
 DOWNLOAD_DIR = os.path.join(os.path.dirname(__file__), "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
@@ -11,9 +16,253 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 DOUYIN_MOBILE_UA = "com.ss.android.ugc.aweme/130200 (Linux; U; Android 13; zh_CN; SM-G9960; Build/TQ3A.230805.001; Cronet/TTNetVersion:3c6c1ae3 2024-06-18 QuicVersion:0f42c5be 2024-03-13)"
 
+MIXIN_KEY_ENC_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 52, 44, 34]
+
+BILIBILI_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Referer": "https://www.bilibili.com/",
+    "Origin": "https://www.bilibili.com",
+}
+
+BILIBILI_QUALITY_MAP = {
+    127: ("8K", 4320),
+    126: ("杜比视界", 2160),
+    125: ("HDR", 2160),
+    120: ("4K", 2160),
+    116: ("1080P60", 1080),
+    112: ("1080P+", 1080),
+    80:  ("1080P", 1080),
+    74:  ("720P60", 720),
+    64:  ("720P", 720),
+    32:  ("480P", 480),
+    16:  ("360P", 360),
+    6:   ("240P", 240),
+}
+
+_wbi_keys_cache = None
+_wbi_keys_time = 0
+
+
+def _get_mixin_key(orig: str) -> str:
+    return reduce(lambda s, i: s + orig[i], MIXIN_KEY_ENC_TAB, '')[:32]
+
+
+def _enc_wbi(params: dict, img_key: str, sub_key: str) -> dict:
+    mixin_key = _get_mixin_key(img_key + sub_key)
+    curr_time = round(time.time())
+    params['wts'] = curr_time
+    params = dict(sorted(params.items()))
+    params = {k: ''.join(filter(lambda c: c not in "!'()*", str(v))) for k, v in params.items()}
+    query = urlencode(params)
+    wbi_sign = hashlib.md5((query + mixin_key).encode()).hexdigest()
+    params['w_rid'] = wbi_sign
+    return params
+
+
+def _get_wbi_keys() -> tuple:
+    global _wbi_keys_cache, _wbi_keys_time
+    if _wbi_keys_cache and time.time() - _wbi_keys_time < 3600:
+        return _wbi_keys_cache
+    with httpx.Client(timeout=15, verify=False) as client:
+        resp = client.get('https://api.bilibili.com/x/web-interface/nav', headers=BILIBILI_HEADERS)
+        data = resp.json()
+        wbi_img = data['data']['wbi_img']
+        img_key = wbi_img['img_url'].rsplit('/', 1)[1].split('.')[0]
+        sub_key = wbi_img['sub_url'].rsplit('/', 1)[1].split('.')[0]
+        _wbi_keys_cache = (img_key, sub_key)
+        _wbi_keys_time = time.time()
+        return _wbi_keys_cache
+
+
+def _is_bilibili(url: str) -> bool:
+    return "bilibili.com" in url.lower() or "b23.tv" in url.lower()
+
+
+def _extract_bvid(url: str) -> str:
+    m = re.search(r'BV[a-zA-Z0-9]{10}', url)
+    if m:
+        return m.group(0)
+    m = re.search(r'av(\d+)', url, re.IGNORECASE)
+    if m:
+        return m.group(0)
+    raise ValueError("无法从URL中提取B站视频ID")
+
+
+def _bilibili_get_video_info(bvid: str) -> dict:
+    params = {"bvid": bvid} if bvid.upper().startswith("BV") else {"aid": bvid[2:]}
+    with httpx.Client(timeout=15, verify=False) as client:
+        resp = client.get("https://api.bilibili.com/x/web-interface/view", params=params, headers=BILIBILI_HEADERS)
+        data = resp.json()
+        if data["code"] != 0:
+            raise RuntimeError(f"B站API错误: {data['message']}")
+        return data["data"]
+
+
+def _bilibili_get_playurl(bvid: str, cid: int) -> dict:
+    params = {
+        "bvid": bvid,
+        "cid": cid,
+        "qn": 80,
+        "fnval": 4048,
+        "fnver": 0,
+        "fourk": 1,
+        "try_look": 1,
+    }
+    with httpx.Client(timeout=15, verify=False) as client:
+        resp = client.get("https://api.bilibili.com/x/player/playurl", params=params, headers=BILIBILI_HEADERS)
+        data = resp.json()
+        if data["code"] != 0:
+            raise RuntimeError(f"B站取流API错误: {data['message']}")
+        return data["data"]
+
+
+def _bilibili_build_formats(playurl_data: dict) -> list:
+    formats = []
+    dash = playurl_data.get("dash")
+    if not dash:
+        return formats
+
+    video_streams = dash.get("video", [])
+    audio_streams = dash.get("audio", [])
+
+    seen = set()
+    for v in video_streams:
+        codec_name = v.get("codecs", "")
+        if "avc" in codec_name.lower():
+            vcodec = "avc1"
+        elif "hev" in codec_name.lower():
+            vcodec = "hevc"
+        elif "av1" in codec_name.lower():
+            vcodec = "av1"
+        else:
+            vcodec = codec_name
+
+        qid = v["id"]
+        if qid in seen:
+            continue
+        seen.add(qid)
+
+        qname, qheight = BILIBILI_QUALITY_MAP.get(qid, (f"{v.get('height', 0)}P", v.get("height", 0)))
+        fps = v.get("fps", 0)
+
+        label_parts = [qname]
+        if fps and fps > 30:
+            label_parts.append(f"{fps}帧")
+
+        format_id = f"video_{qid}"
+        formats.append({
+            "format_id": format_id,
+            "ext": "mp4",
+            "resolution": f"{v.get('width', 0)}x{qheight}",
+            "height": qheight,
+            "filesize": 0,
+            "filesize_str": "",
+            "vcodec": vcodec,
+            "acodec": "none",
+            "label": f"{' '.join(label_parts)}",
+            "_video_url": v.get("baseUrl") or v.get("base_url", ""),
+            "_audio_urls": [a.get("baseUrl") or a.get("base_url", "") for a in audio_streams],
+        })
+
+    formats.sort(key=lambda x: x["height"] or 0, reverse=True)
+    return formats
+
+
+def _bilibili_extract_info(url: str) -> dict:
+    bvid = _extract_bvid(url)
+    info = _bilibili_get_video_info(bvid)
+    cid = info.get("cid", 0)
+
+    playurl_data = _bilibili_get_playurl(bvid, cid)
+
+    duration = info.get("duration", 0)
+    upload_date = time.strftime("%Y%m%d", time.localtime(info.get("pubdate", 0))) if info.get("pubdate") else ""
+
+    return {
+        "id": bvid,
+        "title": info.get("title", ""),
+        "thumbnail": info.get("pic", ""),
+        "duration": duration,
+        "duration_string": _format_duration(duration),
+        "uploader": info.get("owner", {}).get("name", ""),
+        "platform": "Bilibili",
+        "view_count": info.get("stat", {}).get("view", 0),
+        "upload_date": upload_date,
+        "webpage_url": url,
+        "description": (info.get("desc", "") or "")[:500],
+        "formats": _bilibili_build_formats(playurl_data),
+        "subtitles": [],
+    }
+
+
+def _bilibili_download(url: str, format_id: str) -> tuple:
+    bvid = _extract_bvid(url)
+    info = _bilibili_get_video_info(bvid)
+    cid = info.get("cid", 0)
+    title = info.get("title", "video")
+
+    playurl_data = _bilibili_get_playurl(bvid, cid)
+    dash = playurl_data.get("dash")
+    if not dash:
+        raise RuntimeError("无法获取DASH流")
+
+    video_stream = None
+    for v in dash.get("video", []):
+        if f"video_{v['id']}" == format_id:
+            video_stream = v
+            break
+
+    if not video_stream:
+        raise ValueError(f"未找到格式 {format_id}")
+
+    video_url = video_stream.get("baseUrl") or video_stream.get("base_url", "")
+    audio_streams = dash.get("audio", [])
+    audio_url = audio_streams[0].get("baseUrl") or audio_streams[0].get("base_url", "") if audio_streams else ""
+
+    safe_title = re.sub(r'[\\/*?:"<>|]', "_", title)
+    video_tmp = os.path.join(DOWNLOAD_DIR, f"_v_{bvid}.m4s")
+    audio_tmp = os.path.join(DOWNLOAD_DIR, f"_a_{bvid}.m4s")
+    output = os.path.join(DOWNLOAD_DIR, f"{safe_title}_{bvid}.mp4")
+
+    dl_headers = {**BILIBILI_HEADERS, "Range": "bytes=0-"}
+
+    with httpx.stream("GET", video_url, headers=dl_headers, timeout=120, follow_redirects=True, verify=False) as resp:
+        resp.raise_for_status()
+        with open(video_tmp, "wb") as f:
+            for chunk in resp.iter_bytes(8192):
+                f.write(chunk)
+
+    if audio_url:
+        with httpx.stream("GET", audio_url, headers=dl_headers, timeout=120, follow_redirects=True, verify=False) as resp:
+            resp.raise_for_status()
+            with open(audio_tmp, "wb") as f:
+                for chunk in resp.iter_bytes(8192):
+                    f.write(chunk)
+
+    if audio_url:
+        subprocess.run([
+            "ffmpeg", "-y", "-i", video_tmp, "-i", audio_tmp,
+            "-c:v", "copy", "-c:a", "copy", output
+        ], check=True, capture_output=True)
+        os.remove(video_tmp)
+        os.remove(audio_tmp)
+    else:
+        os.rename(video_tmp, output)
+
+    return output, safe_title
+
 
 def _is_douyin(url: str) -> bool:
     return "douyin.com" in url.lower()
+
+
+def _normalize_url(url: str) -> str:
+    import re as _re
+    url = url.strip()
+    if not _re.match(r'^https?://', url):
+        url = 'https://' + url
+    url = _re.sub(r'^(https?://)bilibili\.com', r'\1www.bilibili.com', url, flags=_re.IGNORECASE)
+    return url
 
 
 def _extract_douyin_video_id(url: str) -> str:
@@ -229,7 +478,7 @@ def _build_formats(info: dict) -> list:
         if not label and height:
             label = f"{height}p"
 
-        key = f"{height}_{ext}"
+        key = f"{height}_{ext}_{vcodec}"
         if key in seen:
             continue
         seen.add(key)
@@ -250,19 +499,31 @@ def _build_formats(info: dict) -> list:
     return formats
 
 
-def extract_info(url: str) -> dict:
-    if _is_douyin(url):
-        return _douyin_extract_info(url)
-
-    ydl_opts = {
+def _build_ydl_opts(url: str, extra: dict = None) -> dict:
+    opts = {
         "quiet": True,
         "no_warnings": True,
-        "extract_flat": False,
-        "skip_download": True,
         "socket_timeout": 30,
         "noprogress": True,
         "no_color": True,
     }
+    if extra:
+        opts.update(extra)
+    return opts
+
+
+def extract_info(url: str) -> dict:
+    url = _normalize_url(url)
+    if _is_douyin(url):
+        return _douyin_extract_info(url)
+    if _is_bilibili(url):
+        return _bilibili_extract_info(url)
+
+    ydl_opts = _build_ydl_opts(url, {
+        "extract_flat": False,
+        "skip_download": True,
+        "format_sort": ["res", "codec:avc"],
+    })
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -292,15 +553,14 @@ def extract_info(url: str) -> dict:
 def get_direct_url(url: str, format_id: str) -> dict:
     if _is_douyin(url):
         return _douyin_get_direct_url(url, format_id)
+    if _is_bilibili(url):
+        info = _bilibili_extract_info(url)
+        for f in info["formats"]:
+            if f["format_id"] == format_id:
+                return {"direct_url": f["_video_url"], "ext": "mp4", "filesize": None}
+        raise ValueError(f"未找到格式 {format_id}")
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "socket_timeout": 30,
-        "noprogress": True,
-        "no_color": True,
-    }
+    ydl_opts = _build_ydl_opts(url, {"skip_download": True})
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -331,20 +591,18 @@ def get_direct_url(url: str, format_id: str) -> dict:
 def download_video(url: str, format_id: str) -> tuple:
     if _is_douyin(url):
         return _douyin_download(url, format_id)
+    if _is_bilibili(url):
+        return _bilibili_download(url, format_id)
 
     output_template = os.path.join(DOWNLOAD_DIR, "%(title).100s_%(id)s.%(ext)s")
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
+    ydl_opts = _build_ydl_opts(url, {
         "format": format_id,
         "outtmpl": output_template,
         "socket_timeout": 60,
         "retries": 3,
         "fragment_retries": 3,
-        "noprogress": True,
-        "no_color": True,
-    }
+    })
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:

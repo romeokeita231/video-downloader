@@ -64,8 +64,15 @@ const inputRef = ref(null)
 
 function handleSubmit() {
   error.value = ''
-  const trimmed = url.value.trim()
+  let trimmed = url.value.trim()
   if (!trimmed) return
+
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = 'https://' + trimmed
+  }
+
+  trimmed = trimmed.replace(/^(https?:\/\/)bilibili\.com/i, '$1www.bilibili.com')
+
   emit('parse', trimmed)
 }
 

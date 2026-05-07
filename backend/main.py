@@ -13,8 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, HttpUrl
 
 from downloader import extract_info, get_direct_url, download_video
+from api_summarize import router as summarize_router
 
 app = FastAPI(title="Video Downloader API")
+app.include_router(summarize_router)
 
 FRONTEND_DIR = Path(__file__).parent.parent / "frontend" / "dist"
 

@@ -47,7 +47,7 @@
                 : 'border-transparent shadow-border text-vercel-gray-600 hover:shadow-card'"
             >
               <div class="font-medium">{{ fmt.height ? fmt.height + 'p' : '音频' }}</div>
-              <div class="text-vercel-gray-400">{{ fmt.ext.toUpperCase() }} · {{ fmt.filesize_str }}</div>
+              <div class="text-vercel-gray-400">{{ fmt.ext.toUpperCase() }}</div>
             </button>
           </div>
         </div>
@@ -79,20 +79,10 @@
       </div>
 
       <div class="lg:w-[60%]">
-        <div class="card p-6 min-h-[400px] flex items-center justify-center">
-          <div class="text-center space-y-4">
-            <div class="w-16 h-16 mx-auto rounded-full bg-badge-blue-bg flex items-center justify-center">
-              <svg class="w-8 h-8 text-develop-blue" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-              </svg>
-            </div>
-            <h3 class="text-lg font-semibold text-vercel-black">AI 视频总结</h3>
-            <p class="text-sm text-vercel-gray-500 max-w-sm">
-              解析完成后自动生成视频摘要、字幕文本、思维导图，支持 AI 问答。
-            </p>
-            <p class="text-xs text-vercel-gray-400">（阶段 5 实现）</p>
-          </div>
-        </div>
+        <VideoSummary
+          :video-url="videoUrl"
+          :video-title="video.title"
+        />
       </div>
     </div>
   </section>
@@ -101,6 +91,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { downloadViaProxy } from '../api/video.js'
+import VideoSummary from './VideoSummary.vue'
 
 const props = defineProps({
   video: Object,
