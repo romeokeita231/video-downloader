@@ -51,7 +51,7 @@
           </div>
 
           <div class="mb-6">
-            <span class="text-5xl font-semibold tracking-display">¥19</span>
+            <span class="text-5xl font-semibold tracking-display">¥0.01</span>
             <span class="text-sm text-vercel-gray-400 ml-1">/月</span>
           </div>
 

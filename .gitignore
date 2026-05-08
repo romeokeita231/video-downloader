@@ -35,3 +35,16 @@ backend/logs/
 
 # 前端构建产物
 frontend/dist/
+
+# 下载的视频/音频文件
+*.mp4
+*.webm
+*.mkv
+*.flv
+*.m4a
+*.mp3
+
+# 下载的字幕文件
+*.srt
+*.vtt
+*.json3

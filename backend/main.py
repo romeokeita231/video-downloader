@@ -1,5 +1,3 @@
-import os
-import re
 import httpx
 from pathlib import Path
 from dotenv import load_dotenv
@@ -10,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel
 
 from downloader import extract_info, get_direct_url, download_video, DownloadMode
 from api_summarize import router as summarize_router

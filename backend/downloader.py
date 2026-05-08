@@ -3,7 +3,6 @@ import os
 import re
 import time
 import hashlib
-import tempfile
 import subprocess
 import httpx
 from enum import Enum

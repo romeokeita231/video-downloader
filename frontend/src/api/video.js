@@ -26,10 +26,6 @@ export async function getDirectUrl(url, formatId) {
   return res.json()
 }
 
-export function getDownloadUrl(url, formatId) {
-  return `${API_BASE}/download`
-}
-
 export async function downloadViaProxy(url, formatId, mode = 'video_audio') {
   const res = await fetch(`${API_BASE}/download`, {
     method: 'POST',
