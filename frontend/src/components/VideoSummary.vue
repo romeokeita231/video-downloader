@@ -400,35 +400,77 @@ function buildExportableSvg() {
     fo.replaceWith(textEl)
   })
 
+  const tmpDiv = document.createElement('div')
+  tmpDiv.style.position = 'absolute'
+  tmpDiv.style.left = '-9999px'
+  tmpDiv.style.visibility = 'hidden'
+  document.body.appendChild(tmpDiv)
+  tmpDiv.appendChild(cloned)
+
+  let bbox
+  try { bbox = cloned.getBBox() } catch { bbox = { x: 0, y: 0, width: 800, height: 600 } }
+  document.body.removeChild(tmpDiv)
+
+  const pad = 40
+  const x = Math.floor(bbox.x) - pad
+  const y = Math.floor(bbox.y) - pad
+  const w = Math.ceil(bbox.width + bbox.x - x) + pad * 2
+  const h = Math.ceil(bbox.height + bbox.y - y) + pad * 2
+
+  cloned.removeAttribute('style')
+  cloned.setAttribute('viewBox', `${x} ${y} ${w} ${h}`)
+  const scale = Math.max(4, Math.ceil(3840 / Math.max(w, h)))
+  cloned.setAttribute('width', String(w * scale))
+  cloned.setAttribute('height', String(h * scale))
+
   return cloned
 }
 
-function downloadMindmapPng() {
+async function downloadMindmapPng() {
   const svg = buildExportableSvg()
   if (!svg) return
 
   const svgData = new XMLSerializer().serializeToString(svg)
-  const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' })
-  const url = URL.createObjectURL(svgBlob)
+  const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' })
 
-  const img = new Image()
-  img.onload = () => {
+  const w = parseInt(svg.getAttribute('width'))
+  const h = parseInt(svg.getAttribute('height'))
+
+  try {
+    const bitmap = await createImageBitmap(blob, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })
     const canvas = document.createElement('canvas')
-    canvas.width = img.width * 2
-    canvas.height = img.height * 2
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
     const ctx = canvas.getContext('2d')
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    canvas.toBlob((blob) => {
+    ctx.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    canvas.toBlob((pngBlob) => {
       const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
+      a.href = URL.createObjectURL(pngBlob)
       a.download = `${props.videoTitle || 'mindmap'}.png`
       a.click()
     }, 'image/png')
-    URL.revokeObjectURL(url)
+  } catch {
+    const img = new Image()
+    img.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(img, 0, 0)
+      canvas.toBlob((pngBlob) => {
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(pngBlob)
+        a.download = `${props.videoTitle || 'mindmap'}.png`
+        a.click()
+      }, 'image/png')
+    }
+    img.src = URL.createObjectURL(blob)
   }
-  img.src = url
 }
 
 function downloadMindmapSvg() {
